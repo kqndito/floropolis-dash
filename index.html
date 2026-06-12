@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>Floropolis · Funnel Dashboard (live)</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<style>
+  :root{--bg:#0e1117;--card:#161b22;--bd:#262d36;--tx:#e6edf3;--mut:#8b949e;--ac:#e84393;--ok:#3fb950;--wn:#d29922}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--tx);font:14px/1.4 -apple-system,Segoe UI,Roboto,sans-serif}
+  header{padding:18px 24px;border-bottom:1px solid var(--bd);display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}
+  h1{font-size:18px;margin:0;font-weight:600}
+  h1 small{color:var(--mut);font-weight:400}
+  .live{font-size:12px;color:var(--mut)}
+  .live b{color:var(--ok)}
+  main{padding:20px 24px;max-width:1240px;margin:0 auto}
+  .grid{display:grid;gap:14px}
+  .kpis{grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin-bottom:20px}
+  .card{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:16px}
+  .kpi .v{font-size:26px;font-weight:700}
+  .kpi .l{color:var(--mut);font-size:12px;margin-top:4px}
+  .kpi .s{font-size:11px;color:var(--mut);margin-top:2px}
+  section{margin-bottom:24px}
+  section h2{font-size:13px;text-transform:uppercase;letter-spacing:.05em;color:var(--mut);margin:0 0 10px}
+  .two{grid-template-columns:1fr 1fr}
+  @media(max-width:820px){.two{grid-template-columns:1fr}}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{padding:6px 8px;text-align:right;border-bottom:1px solid var(--bd);white-space:nowrap}
+  th:first-child,td:first-child{text-align:left;color:var(--tx)}
+  thead th{color:var(--mut);font-weight:500;position:sticky;top:0;background:var(--card)}
+  .scroll{overflow:auto;max-height:520px}
+  .sec-row td{color:var(--ac);font-weight:600;border-top:1px solid var(--bd)}
+  canvas{max-height:300px}
+  .err{color:var(--wn);padding:10px}
+</style>
+</head>
+<body>
+<header>
+  <h1>Floropolis · Funnel <small>— dashboard live</small></h1>
+  <div class="live">datos en vivo desde Supabase · <b id="ts">cargando…</b></div>
+</header>
+<main>
+  <div class="grid kpis" id="kpis"></div>
+
+  <section><h2>Revenue, leads y samples por mes</h2>
+    <div class="card"><canvas id="chMain"></canvas></div></section>
+
+  <div class="grid two">
+    <section><h2>Boxes despachados / mes</h2><div class="card"><canvas id="chDisp"></canvas></div></section>
+    <section><h2>Ratios clave / mes</h2><div class="card"><canvas id="chRatio"></canvas></div></section>
+  </div>
+
+  <div class="grid two">
+    <section><h2>Sample efficiency (cohorte)</h2><div class="card scroll"><table id="tEff"></table></div></section>
+    <section><h2>Ratios (tabla)</h2><div class="card scroll"><table id="tRatio"></table></div></section>
+  </div>
+
+  <section><h2>Grilla mensual completa</h2><div class="card scroll"><table id="tGrid"></table></div></section>
+</main>
+
+<script>
+const SB="https://swhglnjyuorkycpgkmec.supabase.co";
+const KEY="sb_publishable_7HbnbeIfByqRzdi0hfrzpg_OgWyTnrG";
+const H={apikey:KEY,Authorization:"Bearer "+KEY};
+const q=(v,p="")=>fetch(`${SB}/rest/v1/${v}?${p}`,{headers:H}).then(r=>r.json());
+const num=n=>n==null?"":(+n).toLocaleString("en-US");
+const money=n=>n==null?"":"$"+(+n).toLocaleString("en-US");
+const C={pink:"#e84393",blue:"#58a6ff",green:"#3fb950",amber:"#d29922",mut:"#8b949e"};
+Chart.defaults.color="#8b949e";Chart.defaults.borderColor="#262d36";Chart.defaults.font.family="-apple-system,Segoe UI,sans-serif";
+
+async function load(){
+ try{
+  const [fm,fr,eff,disp]=await Promise.all([
+    q("v_funnel_monthly","select=*&order=month"),
+    q("v_funnel_ratios","select=*&order=month"),
+    q("v_sample_efficiency","select=*"),
+    q("v_dispatch_monthly","select=*&order=month")
+  ]);
+  const months=fm.map(r=>r.month);
+  const effMap=Object.fromEntries(eff.map(r=>[r.metric,r.value]));
+
+  // KPIs
+  const totRev=fm.reduce((a,r)=>a+(+r.revenue||0),0);
+  const totOrd=fm.reduce((a,r)=>a+(+r.orders||0),0);
+  const kpis=[
+   ["Revenue real (acum)",money(totRev),"meta.transactions · no-test/no-cancelled"],
+   ["Órdenes",num(totOrd),"con fecha de cobro"],
+   ["SB → close rate",(effMap.sb_to_close_rate_pct??"—")+"%","de "+num(effMap.total_sample_leads)+" samples"],
+   ["Clientes via sample",num(effMap.sb_new_clients)+" / "+num(effMap.total_buyers),"vs "+num(effMap.clients_without_sb)+" sin sample"],
+   ["Time to send",(effMap.avg_time_to_send_days??"—")+"d","request → sent"],
+   ["Churn >45d",num(effMap.churned_gt45d)+" / "+num(effMap.total_buyers),"desde última compra"],
+   ["Avg LTV",money(effMap.avg_ltv_usd),(effMap.avg_orders_per_client??"—")+" órdenes/cliente"],
+   ["Boxes despachados",num(disp.reduce((a,r)=>a+(+r.boxes||0),0)),disp.reduce((a,r)=>a+(+r.shipments||0),0)+" shipments"],
+  ];
+  document.getElementById("kpis").innerHTML=kpis.map(k=>
+    `<div class="card kpi"><div class="v">${k[1]}</div><div class="l">${k[0]}</div><div class="s">${k[2]}</div></div>`).join("");
+
+  // Main chart
+  new Chart(chMain,{type:"bar",data:{labels:months,datasets:[
+    {label:"Revenue $",data:fm.map(r=>+r.revenue||0),backgroundColor:C.pink,yAxisID:"y"},
+    {type:"line",label:"New leads",data:fm.map(r=>+r.new_leads||0),borderColor:C.blue,yAxisID:"y1",tension:.3},
+    {type:"line",label:"Sample requests",data:fm.map(r=>+r.sample_requests||0),borderColor:C.green,yAxisID:"y1",tension:.3},
+    {type:"line",label:"Web sessions",data:fm.map(r=>+r.sessions||0),borderColor:C.amber,yAxisID:"y1",tension:.3}
+  ]},options:{responsive:true,interaction:{mode:"index",intersect:false},scales:{
+    y:{position:"left",title:{display:true,text:"Revenue $"}},
+    y1:{position:"right",grid:{drawOnChartArea:false}}}}});
+
+  // Dispatch
+  new Chart(chDisp,{type:"bar",data:{labels:disp.map(r=>r.month),datasets:[
+    {label:"Boxes",data:disp.map(r=>+r.boxes),backgroundColor:C.pink}]},
+    options:{plugins:{legend:{display:false}}}});
+
+  // Ratios chart
+  new Chart(chRatio,{type:"line",data:{labels:fr.map(r=>r.month),datasets:[
+    {label:"CTR email %",data:fr.map(r=>+r.email_click_rate_pct||null),borderColor:C.pink,tension:.3},
+    {label:"Connect rate %",data:fr.map(r=>+r.connect_rate_pct||null),borderColor:C.blue,tension:.3},
+    {label:"Add-to-quote/session %",data:fr.map(r=>+r.addtoquote_per_session_pct||null),borderColor:C.green,tension:.3}
+  ]},options:{interaction:{mode:"index",intersect:false}}});
+
+  // Sample efficiency table
+  const effLabels={total_sample_leads:"Total sample leads",sb_new_clients:"SB new clients",clients_without_sb:"Clientes sin SB",
+   total_buyers:"Total buyers",sb_to_close_rate_pct:"SB→close rate %",avg_time_to_send_days:"Time to send (d)",
+   avg_days_received_to_buy:"Received→compra (d)",churned_gt45d:"Churned >45d",avg_ltv_usd:"Avg LTV $",
+   avg_orders_per_client:"Órdenes/cliente",avg_touch_qualifying:"Touch: qualifying",avg_touch_during_delivery:"Touch: durante",avg_touch_post_delivered:"Touch: post-entrega"};
+  tEff.innerHTML="<tbody>"+eff.map(r=>`<tr><td>${effLabels[r.metric]||r.metric}</td><td>${num(r.value)}</td></tr>`).join("")+"</tbody>";
+
+  // Ratios table
+  const rcols=Object.keys(fr[0]||{}).filter(k=>k!=="month");
+  tRatio.innerHTML="<thead><tr><th>mes</th>"+rcols.map(c=>`<th>${c.replace(/_pct$/,"%").replace(/_/g," ")}</th>`).join("")+"</tr></thead><tbody>"+
+   fr.map(r=>`<tr><td>${r.month}</td>${rcols.map(c=>`<td>${r[c]??""}</td>`).join("")}</tr>`).join("")+"</tbody>";
+
+  // Full grid (transposed + subcategorizado como el modelo de Facu)
+  const dispMap=Object.fromEntries(disp.map(r=>[r.month,r.boxes]));
+  const fmMap=Object.fromEntries(fm.map(r=>[r.month,r]));
+  const frMap=Object.fromEntries(fr.map(r=>[r.month,r]));
+  const L={emails_mass_brevo:"Emails sent (mass / Brevo)",emails_clicked:"Emails clicked (unique)",fsn_sessions:"FSN sessions (directional)",sessions:"Web sessions",new_users:"New users",engaged:"Engaged sessions",page_views:"Page views",view_product:"PDP views (view_product)",product_clicks:"Product clicks",add_to_quote:"Add to quote",submit_quote:"Submit quote",quote_confirmed:"Quote confirmed",sample_box_request:"Sample box request (on-site)",email_popup:"Email popup submitted",new_leads:"New leads (Zoho)",dials:"Dials",connected:"Connected calls",talk_min:"Talk time (min)",emails_1to1:"1:1 emails sent (rep+CRM)",emails_received:"Emails received (from clients)",sms_sent:"SMS sent",sms_recv:"SMS received",sample_requests:"Sample requests",boxes_shipped:"Sample boxes shipped",quotes:"Quotes",orders:"Orders / sales (#)",clients:"New clients",revenue:"Revenue REAL ($)"};
+  const SEC=[["MARKETING",["emails_mass_brevo","emails_clicked"]],
+    ["TRAFFIC (GA4 clean)",["fsn_sessions","sessions","new_users","engaged"]],
+    ["ON-SITE BEHAVIOR (GA4 events)",["page_views","view_product","product_clicks","add_to_quote","submit_quote","quote_confirmed","sample_box_request","email_popup"]],
+    ["LEADS",["new_leads"]],
+    ["SALES ACTIVITY & COMMS",["dials","connected","talk_min","emails_1to1","emails_received","sms_sent","sms_recv"]],
+    ["SAMPLES / DISPATCH",["sample_requests","boxes_shipped","__disp__"]],
+    ["DEMAND / REVENUE (real, no test)",["quotes","orders","clients","revenue"]]];
+  const cell=(m,c)=> c==="__disp__" ? (dispMap[m]??"") : (fmMap[m] && fmMap[m][c]!=null ? num(fmMap[m][c]) : "");
+  let rows="";
+  for(const [title,cols] of SEC){
+    rows+=`<tr class="sec-row"><td>— ${title} —</td>${months.map(()=>"<td></td>").join("")}</tr>`;
+    for(const c of cols){
+      const lbl = c==="__disp__" ? "Total boxes dispatched" : (L[c]||c);
+      rows+=`<tr><td>${lbl}</td>${months.map(m=>`<td>${cell(m,c)}</td>`).join("")}</tr>`;
+    }
+  }
+  const gRatCols=Object.keys(fr[0]||{}).filter(k=>k!=="month");
+  rows+=`<tr class="sec-row"><td>— RATIOS —</td>${months.map(()=>"<td></td>").join("")}</tr>`;
+  for(const c of gRatCols){
+    rows+=`<tr><td>${c.replace(/_pct$/," %").replace(/_/g," ")}</td>${months.map(m=>`<td>${frMap[m]&&frMap[m][c]!=null?frMap[m][c]:""}</td>`).join("")}</tr>`;
+  }
+  tGrid.innerHTML="<thead><tr><th>métrica</th>"+months.map(m=>`<th>${m}</th>`).join("")+"</tr></thead><tbody>"+rows+"</tbody>";
+
+  document.getElementById("ts").textContent=new Date().toLocaleString("es-AR");
+ }catch(e){document.querySelector("main").insertAdjacentHTML("afterbegin",`<div class="err">Error cargando datos: ${e}</div>`);}
+}
+load();
+setInterval(load,300000); // refresh cada 5 min
+</script>
+</body>
+</html>
